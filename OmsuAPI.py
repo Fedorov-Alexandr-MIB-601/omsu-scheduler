@@ -1,9 +1,22 @@
 from typing import Any
 import requests
 
-class OmsuGroup:
-    def __init__(self, group_id):
-        self.group_id = group_id
+class OmsuGroupCache:
+    def __init__(self, groups):
+        self.groups = groups
+
+    def is_group_exist(self, group_name) -> bool:
+        for group in self.groups:
+            if group['name'] == group_name:
+                return True
+        return False
+
+    def get_group_id(self, group_name):
+        for group in self.groups:
+            if group['name'] == group_name:
+                return group['id']
+        return None
+
         
 
 def fetch_groups() -> list[dict[str, Any]] | None:
@@ -51,11 +64,4 @@ def fetch_schedule_for_group(group_id: int) -> dict[str, Any] | None:
 
 #{'id': 18742, 'name': 'МИБ-601-О-02', 'real_group_id': 15664}
 if __name__ == "__main__":
-    schedule = fetch_schedule_for_group(18742);
-    for day in schedule['data']:
-        if day['day'] == "19.12.2026":
-            
-            for lesson in day['lessons']:
-                print(lesson)
-                print(lesson['time'], "-", lesson['lesson'], "\n   ", lesson['auditCorps'], lesson['teacher'])
-    pass
+    group_cache = OmsuGroupCache(fetch_groups())

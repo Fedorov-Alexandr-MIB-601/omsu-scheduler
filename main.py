@@ -1,13 +1,14 @@
 import os
 import asyncio
-from datetime import date
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 
 from dotenv import load_dotenv
 load_dotenv()
 
 
-from aiogram import Bot, Dispatcher, F
+from aiogram import Bot, Dispatcher, Router, F
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (
     Message,
@@ -17,9 +18,12 @@ from aiogram.types import (
 )
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
 
 import OmsuAPI
+from OmsuAPI import OmsuGroupCache
+from Database import *
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN",
                                default=DefaultBotProperties(parse_mode=ParseMode.HTML))
@@ -28,30 +32,64 @@ if TELEGRAM_BOT_TOKEN is None:
 
 bot = Bot(token=TELEGRAM_BOT_TOKEN)
 dp = Dispatcher()
+router = Router()
+dp.include_router(router)
 
+db = DataBase("app.db")
+
+omsu_group_cache = OmsuGroupCache(OmsuAPI.fetch_groups())
+
+class OmsuGroupForm(StatesGroup):
+    waiting_for_group = State()
 
 @dp.message(CommandStart())
 async def start(message: Message):
-    keyboard = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="Нажми меня", callback_data="press")]
-        ]
-    )
-    await message.answer("Привет! Я бот.", reply_markup=keyboard)
+    if not db.is_user_exist(message.chat.id):
+        db.add_user(message.chat.id)
+    await message.answer("Привет! Используй /set_group для указания группы")
 
+@dp.message(Command("set_group"))
+async def set_group_command(message: Message, state : FSMContext):
+    await state.set_state(OmsuGroupForm.waiting_for_group)
+    await message.answer("Введите код группы в формате ''МИБ-601-О-02'' (без кавычек)")
 
-@dp.message(Command("today"))
-async def today_command(message: Message):
-    today = date.today().strftime("%d.%m.%Y")
+@router.message(OmsuGroupForm.waiting_for_group, F.text)
+async def receive_color(message: Message, state: FSMContext):
+    group_code = message.text.strip()
 
-    answer_text = f"🗓️ Расписание на <b>{str(today)}</b>:\n\n"
-    schedule = OmsuAPI.fetch_schedule_for_group(18742)
+    if not group_code:
+        await state.clear()
+        await message.answer(f"Такой группы нет")
+        return
+
+    if not omsu_group_cache.is_group_exist(group_code):
+        await state.clear()
+        await message.answer(f"Такой группы нет")
+        return
     
+
+    db.set_group(message.chat.id, group_code, omsu_group_cache.get_group_id(group_code))
+    await state.clear()
+    await message.answer(f"Запомнил: {group_code}")
+
+@router.message(OmsuGroupForm.waiting_for_group)
+async def reject_input(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer("Такой группы нет")
+
+
+
+def get_lessons_for_day(date: str, group_id) -> str:
+    """DD.MM.YYYY"""
+    answer_text = f"🗓️ Расписание на <b>{date}</b>:\n\n"
+    schedule = OmsuAPI.fetch_schedule_for_group(group_id)
+
+    day_was_found = False
     for day in schedule['data']:
-        if day['day'] == str(today):
+        if day['day'] == date:
             lessons_count = len(day['lessons'])
             if lessons_count == 0:
-                answer_text = f"На <b>{today}</b> пар нет! 🎉🎉🎉"
+                answer_text = f"На <b>{date}</b> пар нет! 🎉🎉🎉"
                 break
             for lesson_number in range(1, lessons_count + 1):
                 found = False
@@ -71,8 +109,63 @@ async def today_command(message: Message):
 
                 if not found:
                     answer_text += f"<b>{lesson['time']} пара</b> - Пары нет 🎉\n\n"
+            day_was_found = True
+            break
+    if not day_was_found:
+        answer_text = f"На <b>{date}</b> пар нет! 🎉🎉🎉"
 
-                
+    return answer_text
+
+
+
+@dp.message(Command("today"))
+async def today_command(message: Message):
+    if not (db.has_group(message.chat.id)):
+        await message.answer("Группа не указана! /set_group")
+        return
+
+    tz = ZoneInfo("Asia/Omsk")
+    now = datetime.now(tz)
+    date_text = now.strftime("%d.%m.%Y")
+
+    answer_text = get_lessons_for_day(date_text, db.get_group(message.chat.id))
+
+    await message.answer(answer_text, parse_mode=ParseMode.HTML)
+
+@dp.message(Command("tomorrow"))
+async def tomorrow_command(message: Message):
+    if not (db.has_group(message.chat.id)):
+        await message.answer("Группа не указана! /set_group")
+        return
+
+    tz = ZoneInfo("Asia/Omsk")
+    now = datetime.now(tz)
+    tomorrow = now + timedelta(days=1)
+    date_text = tomorrow.strftime("%d.%m.%Y")
+
+    answer_text = get_lessons_for_day(date_text, db.get_group(message.chat.id))
+
+    await message.answer(answer_text, parse_mode=ParseMode.HTML)
+
+
+@dp.message(Command("week"))
+async def tomorrow_command(message: Message):
+    if not (db.has_group(message.chat.id)):
+        await message.answer("Группа не указана! /set_group")
+        return
+
+    tz = ZoneInfo("Asia/Omsk")
+    now = datetime.now(tz)
+
+    answer_text = "расписание на неделю\n\n"
+
+    for d in range(7):
+        tomorrow = now + timedelta(days=d)
+        date_text = tomorrow.strftime("%d.%m.%Y")
+
+        answer_text += get_lessons_for_day(date_text, db.get_group(message.chat.id))
+        answer_text += "\n"
+
     await message.answer(answer_text, parse_mode=ParseMode.HTML)
 
 
