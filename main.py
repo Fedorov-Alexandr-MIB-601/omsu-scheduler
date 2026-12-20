@@ -12,7 +12,7 @@ load_dotenv()
 
 
 from aiogram import Bot, Dispatcher, Router, F
-from aiogram.filters import Command, CommandStart, CommandObject
+from aiogram.filters import Command, CommandStart, CommandObject, StateFilter
 from aiogram.types import (
     Message,
     CallbackQuery,
@@ -59,15 +59,20 @@ class OmsuGroupForm(StatesGroup):
 async def start(message: Message):
     if not db.is_user_exist(message.chat.id):
         db.add_user(message.chat.id)
-    await message.answer("Привет! Используй /set_group для указания группы или /ai [ТЕКСТ] пусть, тебе всё иишник объяснит")
+    await message.answer("Привет! Используй /set_group для указания группы или просто напиши в чат, пусть тебе всё иишник объяснит.\nПо умолчанию он будет комментировать всё расписание, но это можно выключить с помощью /disable_ai_comment или включить назад /enable_ai_comment\nДля дополнительной информации /help")
 
 @dp.message(Command("help"))
 async def start(message: Message):
-    await message.answer("""/set_group - Указать группу
+    await message.answer("""
+/set_group - Указать группу
+/reset_group - Сбросить группу
 /today - Расписание на сегодня
 /tomorrow - Расписание на завтра
 /week - Расписание на текущую неделю
-/ai [ТЕКСТ] - Запрос к ИИ""")
+/enable_ai_comment - Включить комментарии ИИ
+/disable_ai_comment - Выключить комментарии ИИ
+/ai [ТЕКСТ] (или любой текст без команды) - Запрос к ИИ (умеет вызывать все команды)
+""")
 
 @dp.message(Command("set_group"))
 async def set_group_command(message: Message, state : FSMContext):
@@ -77,7 +82,18 @@ async def set_group_command(message: Message, state : FSMContext):
 @dp.message(Command("reset_group"))
 async def set_group_command(message: Message):
     db.reset_group(message.chat.id)
-    await message.answer("Группа сброшена")
+    await message.answer("Группа успешно сброшена")
+
+
+@dp.message(Command("enable_ai_comment"))
+async def set_group_command(message: Message):
+    db.set_auto_comment(message.chat.id, True)
+    await message.answer("ИИ будет комментировать каждую команду")
+
+@dp.message(Command("disable_ai_comment"))
+async def set_group_command(message: Message):
+    db.set_auto_comment(message.chat.id, False)
+    await message.answer("ИИ будет только вызывать команду")
 
 @router.message(OmsuGroupForm.waiting_for_group, F.text)
 async def receive_group(message: Message, state: FSMContext):
@@ -410,6 +426,30 @@ tools = [
                 "required": ["group_name"]
             }
         }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "reset_group",
+            "description": "Сбросить группу для пользователя",
+            "parameters": {}
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "enable_ai_auto_comment",
+            "description": "Включить автоматический ИИ комментарий для каждого вызова функции",
+            "parameters": {}
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "disable_ai_auto_comment",
+            "description": "Выключить автоматический ИИ комментарий для каждого вызова функции",
+            "parameters": {}
+        }
     }
 
 ]
@@ -535,6 +575,16 @@ async def generate_and_process_ai_response(tg_message : Message, messages : list
 
                 db.set_group(tg_message.chat.id, group_name, omsu_group_cache.get_group_id(group_name))
                 answer_text = f"Запомнил: {group_name}"
+            elif call['function']['name'] == "reset_group":
+                db.reset_group(tg_message.chat.id)
+                answer_text = f"Группа успешно сброшена"
+            elif call['function']['name'] == "enable_ai_auto_comment":
+                db.set_auto_comment(tg_message.chat.id, True)
+                answer_text = f"ИИ будет комментировать каждую команду"
+            elif call['function']['name'] == "disable_ai_auto_comment":
+                db.set_auto_comment(tg_message.chat.id, False)
+                answer_text = f"ИИ будет только вызывать команду"
+            
             else:
                answer_text = f"Вызвана неизвестная функция: {call['function']['name']}"
                message_history.append(get_system_message(answer_text))
@@ -545,14 +595,34 @@ async def generate_and_process_ai_response(tg_message : Message, messages : list
                 await tg_message.answer(answer_text, parse_mode=ParseMode.HTML)
                 message_history.append(get_system_message(answer_text))
 
-        if model_wants_to_continue_conversation:
-            await generate_and_process_ai_response(tg_message, message_history, recursion_depth + 1)
-
+        
         if error_occured_during_call:
+            pass
             message_history.append(get_system_message("ПРОИЗОШЛА ОШИБКА ПРИ ВЫЗОВЕ ФУНКИИ. Попробуй объяснить пользователю, что пошло не так. Лучше не вызывай ошибочную функцию снова"))
             await generate_and_process_ai_response(tg_message, message_history, recursion_depth + 1, can_call_tools=False)
+        elif model_wants_to_continue_conversation:
+            await generate_and_process_ai_response(tg_message, message_history, recursion_depth + 1)
+        elif (db.get_auto_comment(tg_message.chat.id) == True):
+            answer_text = "Прокомментируй ситуацию. Не повторяй то, что уже вернул system, это уже видит пользователь"
+            message_history.append(get_system_message(answer_text))
+            placeholder = await tg_message.answer("Модель генерирует комментарий...")
+            
+            response = llm.generate_text(message_history)
+        
+            if response is None:
+                await placeholder.edit_text("Что-то пошло не так.")
+                return
+            await placeholder.delete()
+            await tg_message.answer(response, parse_mode=ParseMode.HTML)
 
     
+
+async def ask_ai(message: Message, user_input : str):
+    messages = get_simple_message_history(system_promt, user_input)
+    messages.append(get_system_message(f"Информация о пользователе: \nИМЯ: {message.from_user.first_name} {message.from_user.last_name if message.from_user.last_name else ''}\nUSERNAME: @{message.from_user.username if message.from_user.username else 'не указан'}\nID: {message.from_user.id}"))
+    messages.append(get_system_message("Информация о группе пользователя: " + (db.get_group_name(message.chat.id) if db.has_group(message.chat.id) else "Группа не указана")))
+    messages.append(get_system_message("Текущая дата в формате dd.mm.yyyy: " + TimeUtils.get_now_text() + " (" + TimeUtils.days[TimeUtils.get_now_dt().weekday()] + ")"))
+    await generate_and_process_ai_response(message, messages)
 
 @dp.message(Command("ai"))
 async def ai_command(message: Message, command: CommandObject):
@@ -561,17 +631,13 @@ async def ai_command(message: Message, command: CommandObject):
     if not user_input:
         await message.answer("Укажите запрос, например: /ai Какой сегодня день?")
         return
-    messages = get_simple_message_history(system_promt, user_input)
-    messages.append(get_system_message(f"Информация о пользователе: \nИМЯ: {message.from_user.first_name} {message.from_user.last_name if message.from_user.last_name else ''}\nUSERNAME: @{message.from_user.username if message.from_user.username else 'не указан'}\nID: {message.from_user.id}"))
-    messages.append(get_system_message("Информация о группе пользователя: " + (db.get_group_name(message.chat.id) if db.has_group(message.chat.id) else "Группа не указана")))
-    messages.append(get_system_message("Текущая дата в формате dd.mm.yyyy: " + TimeUtils.get_now_text() + " (" + TimeUtils.days[TimeUtils.get_now_dt().weekday()] + ")"))
-    await generate_and_process_ai_response(message, messages)
+    await ask_ai(message, user_input)
     
 
 
-@dp.message(F.text & ~F.text.startswith("/"))
-async def handle_plain_text(message: Message):
-    await message.answer("Это обычное сообщение, не команда.")
+@dp.message(StateFilter(None), F.text & ~F.text.startswith("/"))
+async def handle_plain_text(message: Message, state: FSMContext):
+    await ask_ai(message, message.text)
 
 
 async def main():
