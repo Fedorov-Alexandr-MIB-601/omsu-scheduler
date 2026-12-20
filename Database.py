@@ -62,8 +62,4 @@ class DataBase:
 
 if __name__ == "__main__":
     db = DataBase("app.db")
-    #db.add_user(77)
-    #db.set_group(77, "МИБ-601-О-02", 18742)
-    #if db.is_user_exist(77):
-    print(db.get_user(77))
     db.close()

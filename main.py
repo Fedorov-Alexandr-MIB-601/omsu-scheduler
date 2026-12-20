@@ -55,6 +55,8 @@ async def set_group_command(message: Message, state : FSMContext):
 
 @router.message(OmsuGroupForm.waiting_for_group, F.text)
 async def receive_group(message: Message, state: FSMContext):
+    if not db.is_user_exist(message.chat.id):
+        db.add_user(message.chat.id)
     group_code = message.text.strip()
 
     if not group_code:
@@ -84,6 +86,9 @@ def get_lessons_for_day(date: str, group_id) -> str:
     answer_text = f"🗓️ Расписание на <b>{date}</b>:\n\n"
     schedule = OmsuAPI.fetch_schedule_for_group(group_id)
 
+    if (schedule['success'] is False):
+        return f"Что-то пошло не так. Попробуйте позже.\n"
+
     day_was_found = False
     for day in schedule['data']:
         if day['day'] == date:
@@ -94,25 +99,29 @@ def get_lessons_for_day(date: str, group_id) -> str:
                     lessons_map[lesson['time']] = True
                     lessons_count += 1
 
+            max_lesson_number = max(lessons_map.keys()) if lessons_map else 0
+
             if lessons_count == 0:
                 answer_text = f"На <b>{date}</b> пар нет! 🎉🎉🎉"
                 break
-            for lesson_number in range(1, lessons_count + 1):
+            for lesson_number in range(1, max_lesson_number + 1):
                 time_counter = 0
                 for lesson in day['lessons']:
                     if lesson['time'] == lesson_number:
                         time_counter += 1
 
                 for lesson in day['lessons']:
+                    if time_counter == 0:
+                        answer_text += f"<b>{lesson_number} пара</b> - Пары нет 🎉\n\n"
+                        break
+                    
                     if lesson['time'] != lesson_number:
                         continue
 
-                    if time_counter == 0:
-                        answer_text += f"<b>{lesson['time']} пара</b> - Пары нет 🎉\n\n"
-                        break
+                    
 
                     if time_counter == 1:
-                        answer_text += f"<b>{lesson['time']} пара</b>\n"
+                        answer_text += f"<b>{lesson_number} пара</b>\n"
                         answer_text += f"📚 {lesson['lesson']}\n"
                         answer_text += f"👥 {lesson['teacher']}\n"
                         if 'subgroupName' in lesson:
@@ -123,7 +132,7 @@ def get_lessons_for_day(date: str, group_id) -> str:
                         answer_text += f"📍 Аудитория {lesson['auditCorps']}\n\n"
                         break
 
-                    answer_text += f"<b>{lesson['time']} пара</b>\n"
+                    answer_text += f"<b>{lesson_number} пара</b>\n"
                     answer_text += f"📚 {lesson['lesson']}\n"
                     answer_text += f"👥 Преподаватели / 📍 Аудитории:\n"
                     for lesson2 in day['lessons']:
@@ -147,6 +156,21 @@ def get_lessons_for_day(date: str, group_id) -> str:
     return answer_text
 
 
+async def day_command(message: Message, day: str):
+    if not (db.has_group(message.chat.id)):
+        await message.answer("Группа не указана! /set_group")
+        return
+
+    answer_text = get_lessons_for_day(day, db.get_group(message.chat.id))
+
+
+    keyboard = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="Пред. день", callback_data=f"prev_day:{day}"),
+            InlineKeyboardButton(text="След. день", callback_data=f"next_day:{day}")]
+        ]
+    )
+    await message.answer(answer_text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
 
 @dp.message(Command("today"))
 async def today_command(message: Message):
@@ -158,9 +182,7 @@ async def today_command(message: Message):
     now = datetime.now(tz)
     date_text = now.strftime("%d.%m.%Y")
 
-    answer_text = get_lessons_for_day(date_text, db.get_group(message.chat.id))
-
-    await message.answer(answer_text, parse_mode=ParseMode.HTML)
+    await day_command(message, date_text)
 
 @dp.message(Command("tomorrow"))
 async def tomorrow_command(message: Message):
@@ -173,9 +195,7 @@ async def tomorrow_command(message: Message):
     tomorrow = now + timedelta(days=1)
     date_text = tomorrow.strftime("%d.%m.%Y")
 
-    answer_text = get_lessons_for_day(date_text, db.get_group(message.chat.id))
-
-    await message.answer(answer_text, parse_mode=ParseMode.HTML)
+    await day_command(message, date_text)
 
 
 @dp.message(Command("week"))
@@ -200,10 +220,41 @@ async def week_command(message: Message):
 
 
 
-@dp.callback_query(F.data == "press")
-async def button_pressed(callback: CallbackQuery):
-    await callback.answer()  # закрывает индикатор ожидания на кнопке
-    await callback.message.answer("Кнопка нажата!")
+@dp.callback_query(F.data.startswith("next_day:"))
+async def button_next_day_pressed(callback: CallbackQuery):
+    user_id = callback.message.chat.id
+    day_text = callback.data.split(":")[1]
+    dt = datetime.strptime(day_text, "%d.%m.%Y")
+    next_day = dt + timedelta(days=1)
+    day = next_day.strftime("%d.%m.%Y")
+    answer_text = get_lessons_for_day(day, db.get_group(user_id))
+    keyboard = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="Пред. день", callback_data=f"prev_day:{day}"),
+            InlineKeyboardButton(text="След. день", callback_data=f"next_day:{day}")] 
+        ]
+    )
+    await callback.answer()
+    await callback.message.edit_text(answer_text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+
+
+@dp.callback_query(F.data.startswith("prev_day:"))
+async def button_prev_day_pressed(callback: CallbackQuery):
+    user_id = callback.message.chat.id
+    await callback.answer()
+    day_text = callback.data.split(":")[1]
+    dt = datetime.strptime(day_text, "%d.%m.%Y")
+    prev_day = dt - timedelta(days=1)
+    day = prev_day.strftime("%d.%m.%Y")
+    answer_text = get_lessons_for_day(day, db.get_group(user_id))
+    keyboard = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="Пред. день", callback_data=f"prev_day:{day}"),
+             InlineKeyboardButton(text="След. день", callback_data=f"next_day:{day}")]
+        ]
+    )
+    await callback.answer()
+    await callback.message.edit_text(answer_text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
 
 
 async def main():
