@@ -96,6 +96,23 @@ def get_primitive_message_history(user_input: str):
     """Возвращает историю сообщений в формате, который принимает LLM"""
     return [{"role":"user", "content":user_input}]
 
+def get_simple_message_history(system_prompt: str, user_input: str):
+    """Возвращает историю сообщений в формате, который принимает LLM"""
+    return [{"role":"system", "content":system_prompt}, {"role":"user", "content":user_input}]
+
+def get_assistant_message(content: str):
+    """Возвращает сообщение от ассистента в формате, который принимает LLM"""
+    return {"role":"assistant", "content":content}
+
+def get_user_message(content: str):
+    """Возвращает сообщение от пользователя в формате, который принимает LLM"""
+    return {"role":"user", "content":content}
+
+def get_system_message(content: str):
+    """Возвращает системное сообщение в формате, который принимает LLM"""
+    return {"role":"system", "content":content}
+
+
 if __name__ == "__main__":
     api_key = "pza_-nz1F-iAj_Mw6r0-flznCHczqq-WcZcE"
     model_id = Models.GPT_6_1_Terra.value

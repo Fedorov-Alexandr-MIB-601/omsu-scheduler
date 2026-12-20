@@ -1,6 +1,9 @@
+from email.mime import message
+import json
 import os
 import asyncio
 from datetime import datetime, timedelta
+from subprocess import call
 from zoneinfo import ZoneInfo
 
 
@@ -21,12 +24,14 @@ from aiogram.enums import ParseMode
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 
+import TimeUtils
+
 import OmsuAPI
 from OmsuAPI import OmsuGroupCache
 from Database import *
 
 import PolzaRequests
-from PolzaRequests import GenerativeModel, Models, get_primitive_message_history
+from PolzaRequests import GenerativeModel, Models, get_assistant_message, get_primitive_message_history, get_simple_message_history, get_system_message
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 if TELEGRAM_BOT_TOKEN is None:
@@ -87,14 +92,13 @@ async def reject_input(message: Message, state: FSMContext):
     await state.clear()
     await message.answer("Такой группы нет")
 
-days = ("Понедельник", "Вторник", "Среда", "Четверг",
-        "Пятница", "Суббота", "Воскресенье")
+
 
 def get_lessons_for_day(date: str, group_id) -> str:
     """DD.MM.YYYY"""
-    dt = datetime.strptime(date, "%d.%m.%Y")
-    
-    answer_text = f"🗓️ Расписание на <b>{date}</b> ({days[dt.weekday()]}):\n\n"
+    dt = TimeUtils.get_dt_from_text(date)
+
+    answer_text = f"🗓️ Расписание на <b>{date}</b> ({TimeUtils.days[dt.weekday()]}):\n\n"
     schedule = OmsuAPI.fetch_schedule_for_group(group_id)
     if (schedule is None):
         return f"Что-то пошло не так. Попробуйте позже.\n"
@@ -115,7 +119,7 @@ def get_lessons_for_day(date: str, group_id) -> str:
             max_lesson_number = max(lessons_map.keys()) if lessons_map else 0
 
             if lessons_count == 0:
-                answer_text = f"На <b>{date}</b> ({days[dt.weekday()]}) пар нет! 🎉🎉🎉"
+                answer_text = f"На <b>{date}</b> ({TimeUtils.days[dt.weekday()]}) пар нет! 🎉🎉🎉"
                 break
             for lesson_number in range(1, max_lesson_number + 1):
                 time_counter = 0
@@ -164,7 +168,7 @@ def get_lessons_for_day(date: str, group_id) -> str:
             day_was_found = True
             break
     if not day_was_found:
-        answer_text = f"На <b>{date}</b> ({days[dt.weekday()]}) пар нет! 🎉🎉🎉\n"
+        answer_text = f"На <b>{date}</b> ({TimeUtils.days[dt.weekday()]}) пар нет! 🎉🎉🎉\n"
 
     return answer_text
 
@@ -183,6 +187,9 @@ async def day_command(message: Message, day: str):
             InlineKeyboardButton(text="След. день", callback_data=f"next_day:{day}")]
         ]
     )
+    if answer_text is None:
+        await message.answer("Что-то пошло не так. Попробуйте позже.")
+        return
     await message.answer(answer_text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
 
 @dp.message(Command("today"))
@@ -191,9 +198,7 @@ async def today_command(message: Message):
         await message.answer("Группа не указана! /set_group")
         return
 
-    tz = ZoneInfo("Asia/Omsk")
-    now = datetime.now(tz)
-    date_text = now.strftime("%d.%m.%Y")
+    date_text = TimeUtils.get_now_text()
 
     await day_command(message, date_text)
 
@@ -203,13 +208,22 @@ async def tomorrow_command(message: Message):
         await message.answer("Группа не указана! /set_group")
         return
 
-    tz = ZoneInfo("Asia/Omsk")
-    now = datetime.now(tz)
-    tomorrow = now + timedelta(days=1)
-    date_text = tomorrow.strftime("%d.%m.%Y")
+    date_text = TimeUtils.get_tomorrow_text()
 
     await day_command(message, date_text)
 
+def get_lessons_for_week(date_text : str, group_id) -> str:
+    now = TimeUtils.get_dt_from_text(date_text)
+    montag = now - timedelta(days=now.weekday())
+    answer_text = "Расписание на неделю\n\n"
+    for d in range(7):
+        tomorrow = montag + timedelta(days=d)
+        date_text2 = TimeUtils.get_text_from_dt(tomorrow)
+
+        answer_text += get_lessons_for_day(date_text2, group_id)
+        answer_text += "\n"
+    return answer_text
+    
 
 @dp.message(Command("week"))
 async def week_command(message: Message):
@@ -217,23 +231,16 @@ async def week_command(message: Message):
         await message.answer("Группа не указана! /set_group")
         return
 
-    tz = ZoneInfo("Asia/Omsk")
-    now = datetime.now(tz)
-    montag = now - timedelta(days=now.weekday())
 
-    answer_text = "Расписание на неделю\n\n"
-
-    for d in range(7):
-        tomorrow = montag + timedelta(days=d)
-        date_text = tomorrow.strftime("%d.%m.%Y")
-
-        answer_text += get_lessons_for_day(date_text, db.get_group(message.chat.id))
-        answer_text += "\n"
+    answer_text = get_lessons_for_week(TimeUtils.get_now_text(), db.get_group(message.chat.id))
+    if answer_text is None:
+        await message.answer("Что-то пошло не так. Попробуйте позже.")
+        return
 
     keyboard = InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="Пред. неделя", callback_data=f"prev_week:{montag.strftime('%d.%m.%Y')}"),
-            InlineKeyboardButton(text="След. неделя", callback_data=f"next_week:{montag.strftime('%d.%m.%Y')}")] 
+            [InlineKeyboardButton(text="Пред. неделя", callback_data=f"prev_week:{TimeUtils.get_now_text()}"),
+            InlineKeyboardButton(text="След. неделя", callback_data=f"next_week:{TimeUtils.get_now_text()}")] 
         ]
     )
     await message.answer(answer_text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
@@ -244,7 +251,7 @@ async def week_command(message: Message):
 async def button_next_day_pressed(callback: CallbackQuery):
     user_id = callback.message.chat.id
     day_text = callback.data.split(":")[1]
-    dt = datetime.strptime(day_text, "%d.%m.%Y")
+    dt = TimeUtils.get_dt_from_text(day_text)
     next_day = dt + timedelta(days=1)
     day = next_day.strftime("%d.%m.%Y")
     answer_text = get_lessons_for_day(day, db.get_group(user_id))
@@ -262,7 +269,7 @@ async def button_next_day_pressed(callback: CallbackQuery):
 async def button_prev_day_pressed(callback: CallbackQuery):
     user_id = callback.message.chat.id
     day_text = callback.data.split(":")[1]
-    dt = datetime.strptime(day_text, "%d.%m.%Y")
+    dt = TimeUtils.get_dt_from_text(day_text)
     prev_day = dt - timedelta(days=1)
     day = prev_day.strftime("%d.%m.%Y")
     answer_text = get_lessons_for_day(day, db.get_group(user_id))
@@ -282,17 +289,10 @@ async def button_prev_day_pressed(callback: CallbackQuery):
 async def button_next_week_pressed(callback: CallbackQuery):
     user_id = callback.message.chat.id
     day_text = callback.data.split(":")[1]
-    dt = datetime.strptime(day_text, "%d.%m.%Y")
+    dt = TimeUtils.get_dt_from_text(day_text)
     next_week = dt + timedelta(days=7)
     day = next_week.strftime("%d.%m.%Y")
-    answer_text = "Расписание на неделю\n\n"
-    
-    for d in range(7):
-        tomorrow = next_week + timedelta(days=d)
-        date_text = tomorrow.strftime("%d.%m.%Y")
-
-        answer_text += get_lessons_for_day(date_text, db.get_group(user_id))
-        answer_text += "\n"
+    answer_text = get_lessons_for_week(day, db.get_group(user_id))
     
     keyboard = InlineKeyboardMarkup(
         inline_keyboard=[
@@ -308,17 +308,10 @@ async def button_next_week_pressed(callback: CallbackQuery):
 async def button_prev_week_pressed(callback: CallbackQuery):
     user_id = callback.message.chat.id
     day_text = callback.data.split(":")[1]
-    dt = datetime.strptime(day_text, "%d.%m.%Y")
+    dt = TimeUtils.get_dt_from_text(day_text)
     prev_week = dt - timedelta(days=7)
     day = prev_week.strftime("%d.%m.%Y")
-    answer_text = "Расписание на неделю\n\n"
-    
-    for d in range(7):
-        tomorrow = prev_week + timedelta(days=d)
-        date_text = tomorrow.strftime("%d.%m.%Y")
-
-        answer_text += get_lessons_for_day(date_text, db.get_group(user_id))
-        answer_text += "\n"
+    answer_text = get_lessons_for_week(day, db.get_group(user_id))
     keyboard = InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="Пред. неделя", callback_data=f"prev_week:{day}"),
@@ -328,14 +321,225 @@ async def button_prev_week_pressed(callback: CallbackQuery):
     await callback.answer()
     await callback.message.edit_text(answer_text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
 
-tools = [{
-    "type": "function",
-    "function": {
-        "name": "get_schedule_for_today",
-        "description": "Получить расписание на сегодня",
-        "parameters": {}
+tools = [
+    {
+        "type": "function",
+        "function": {
+            "name": "ask_for_comment",
+            "description": "Использовать, чтобы показать комментарий к вызовам других функций. Обязательна к вызову, если нужен комментарий",
+            "parameters": {}
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_schedule_for_today",
+            "description": "Получить расписание на сегодня",
+            "parameters": {}
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_schedule_for_tomorrow",
+            "description": "Получить расписание на завтра",
+            "parameters": {}
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_schedule_for_week",
+            "description": "Получить расписание на неделю",
+            "parameters": {}
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_schedule_for_today_offset",
+            "description": "Получить расписание на день с указанным смещением (например, -1 для вчера, 1 для завтра)",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                "offset": {"type": "integer", "description": "Смещение в днях относительно сегодняшнего дня (например, -1 для вчера, 1 для завтра)"}
+                },
+                "required": ["offset"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_schedule_for_specific_day",
+            "description": "Получить расписание на конкретный день",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                "day": {"type": "integer", "description": "День от 1 до 31"},
+                "month": {"type": "integer", "description": "Месяц от 1 до 12"},
+                "year": {"type": "integer", "description": "Год, например, 2026"}
+                },
+                "required": ["day", "month", "year"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "try_set_group",
+            "description": "Установить группу для пользователя",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "group_name": {"type": "string", "description": "Название группы"}
+                },
+                "required": ["group_name"]
+            }
+        }
     }
-}]
+
+]
+
+with open("system_prompt.txt", "r", encoding="utf-8") as f:
+    system_promt = f.read()
+
+
+async def generate_and_process_ai_response(tg_message : Message, messages : list[dict[str, str]], recursion_depth = 0,  can_call_tools = True):
+    if recursion_depth > 3:
+        await tg_message.answer("Превышен лимит рекурсивных вызовов")
+        return
+    placeholder = await tg_message.answer("Обрабатываю запрос... Это может занять некоторое время.")
+
+    response = None
+    if can_call_tools:
+        response = llm.generate_text_or_tool_call(messages, tools)
+    else:
+        response = ("text", llm.generate_text(messages))
+
+    message_history = messages.copy()
+
+    if response is None:
+        await placeholder.edit_text("Что-то пошло не так. Попробуйте позже.")
+        return
+
+    await placeholder.delete()
+    if response[0] == "text":
+        message_history.append(get_assistant_message(response[1]))
+        await tg_message.answer(response[1])
+    elif response[0] == "tool_calls":
+        model_wants_to_continue_conversation = False
+        error_occured_during_call = False
+        for call in response[1]:
+            args_text = call['function']['arguments'] #"{\"city\":\"Токио\"}"
+            args = json.loads(args_text) if args_text else {}
+
+            answer_text = ""
+
+            if call['function']['name'] == "ask_for_comment":
+                model_wants_to_continue_conversation = True
+                
+                answer_text = "Была вызвана функция ask_for_comment. Следующим сообщением желательно не вызывать функции, а вернуть простой ответ. Не повторяй то, что уже вернул system, это уже видит пользователь"
+                message_history.append(get_system_message(answer_text))
+                continue
+            elif call['function']['name'] == "get_schedule_for_today":
+                if not (db.has_group(tg_message.chat.id)):
+                    answer_text = "Группа не указана! /set_group"
+                    message_history.append(get_system_message(answer_text))
+                    error_occured_during_call = True
+                    continue
+                
+                date_text = TimeUtils.get_now_text()
+                answer_text = get_lessons_for_day(date_text, db.get_group(tg_message.chat.id))
+                
+            elif call['function']['name'] == "get_schedule_for_tomorrow":
+                if not (db.has_group(tg_message.chat.id)):
+                    answer_text = "Группа не указана! /set_group"
+                    message_history.append(get_system_message(answer_text))
+                    error_occured_during_call = True
+                    continue
+
+                date_text = TimeUtils.get_tomorrow_text()
+                answer_text = get_lessons_for_day(date_text, db.get_group(tg_message.chat.id))
+
+            elif call['function']['name'] == "get_schedule_for_week":
+                if not (db.has_group(tg_message.chat.id)):
+                    answer_text = "Группа не указана! /set_group"
+                    message_history.append(get_system_message(answer_text))
+                    error_occured_during_call = True
+                    continue
+
+                date_text = TimeUtils.get_now_text()
+                answer_text = get_lessons_for_week(date_text, db.get_group(tg_message.chat.id))
+
+            elif call['function']['name'] == "get_schedule_for_today_offset":
+                if not (db.has_group(tg_message.chat.id)):
+                    answer_text = "Группа не указана! /set_group"
+                    message_history.append(get_system_message(answer_text))
+                    error_occured_during_call = True
+                    continue
+
+                offset = args.get('offset', 0)
+                now = TimeUtils.get_now_dt()
+                target_date = now + timedelta(days=offset)
+                date_text = TimeUtils.get_text_from_dt(target_date)
+                answer_text = get_lessons_for_day(date_text, db.get_group(tg_message.chat.id))
+                
+            elif call['function']['name'] == "get_schedule_for_specific_day":
+                if not (db.has_group(tg_message.chat.id)):
+                    answer_text = "Группа не указана! /set_group"
+                    message_history.append(get_system_message(answer_text))
+                    error_occured_during_call = True
+                    continue
+
+                day = args.get('day')
+                month = args.get('month')
+                year = args.get('year')
+
+                if not all([day, month, year]):
+                    answer_text = "Указаны не все данные (день, месяц, год)"
+                    message_history.append(get_system_message(answer_text))
+                    error_occured_during_call = True
+                    continue
+
+                date_text = TimeUtils.get_text_from_parts(day, month, year)
+                answer_text = get_lessons_for_day(date_text, db.get_group(tg_message.chat.id))
+
+            elif call['function']['name'] == "try_set_group":
+                group_name = args.get('group_name')
+                if not group_name:
+                    answer_text = "Имя группы оказалось пустым"
+                    message_history.append(get_system_message(answer_text))
+                    error_occured_during_call = True
+                    continue
+
+
+                if not omsu_group_cache.is_group_exist(group_name):
+                    answer_text = "Такой группы нет"
+                    message_history.append(get_system_message(answer_text))
+                    error_occured_during_call = True
+                    continue
+
+                db.set_group(tg_message.chat.id, group_name, omsu_group_cache.get_group_id(group_name))
+                answer_text = f"Запомнил: {group_name}"
+            else:
+               answer_text = f"Вызвана неизвестная функция: {call['function']['name']}"
+               message_history.append(get_system_message(answer_text))
+               error_occured_during_call = True
+
+            if answer_text != "":
+                
+                await tg_message.answer(answer_text, parse_mode=ParseMode.HTML)
+                message_history.append(get_system_message(answer_text))
+
+        if model_wants_to_continue_conversation:
+            await generate_and_process_ai_response(tg_message, message_history, recursion_depth + 1)
+
+        if error_occured_during_call:
+            message_history.append(get_system_message("ПРОИЗОШЛА ОШИБКА ПРИ ВЫЗОВЕ ФУНКИИ. Попробуй объяснить пользователю, что пошло не так. Лучше не вызывай ошибочную функцию снова"))
+            await generate_and_process_ai_response(tg_message, message_history, recursion_depth + 1, can_call_tools=False)
+
+    
 
 @dp.message(Command("ai"))
 async def ai_command(message: Message, command: CommandObject):
@@ -344,31 +548,13 @@ async def ai_command(message: Message, command: CommandObject):
     if not user_input:
         await message.answer("Укажите запрос, например: /ai Какой сегодня день?")
         return
-
-    answer = await message.answer("Обрабатываю запрос... Это может занять некоторое время.")
-    response = llm.generate_text_or_tool_call(get_primitive_message_history(user_input), tools=tools)
-    if response is None:
-        await answer.edit_text("Что-то пошло не так. Попробуйте позже.")
-        return
-
-    if response[0] == "text":
-        await answer.edit_text(response[1])
-    elif response[0] == "tool_calls":
-        for call in response[1]:
-            if call['function']['name'] == "get_schedule_for_today":
-                if not (db.has_group(message.chat.id)):
-                    await answer.edit_text("Группа не указана! /set_group")
-                    return
-
-                tz = ZoneInfo("Asia/Omsk")
-                now = datetime.now(tz)
-                date_text = now.strftime("%d.%m.%Y")
-
-                answer_text = get_lessons_for_day(date_text, db.get_group(message.chat.id))
-                await answer.edit_text(answer_text, parse_mode=ParseMode.HTML)
-            else:
-                await answer.edit_text(f"Вызвана неизвестная функция: {call['function']['name']}")
-        
+    messages = get_simple_message_history(system_promt, user_input)
+    messages.append(get_system_message(f"Информация о пользователе: \nИМЯ: {message.from_user.first_name} {message.from_user.last_name if message.from_user.last_name else ''}\nUSERNAME: @{message.from_user.username if message.from_user.username else 'не указан'}\nID: {message.from_user.id}"))
+    messages.append(get_system_message("Информация о группе пользователя: " + (db.get_group_name(message.chat.id) if db.has_group(message.chat.id) else "Группа не указана")))
+    messages.append(get_system_message("Текущая дата в формате dd.mm.yyyy: " + TimeUtils.get_now_text() + " (" + TimeUtils.days[TimeUtils.get_now_dt().weekday()] + ")"))
+    await generate_and_process_ai_response(message, messages)
+    
+    
 
 async def main():
     await dp.start_polling(bot)

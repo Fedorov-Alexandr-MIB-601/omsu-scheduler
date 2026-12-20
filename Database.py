@@ -40,10 +40,15 @@ class DataBase:
             return False
         return self.get_user(user_id)[3] != -1
 
-    def get_group(self, user_id) -> bool:
+    def get_group(self, user_id) -> int:
             if not self.is_user_exist(user_id):
                 return None
             return self.get_user(user_id)[3]
+
+    def get_group_name(self, user_id) -> str:
+        if not self.is_user_exist(user_id):
+            return None
+        return self.get_user(user_id)[2]
     
     def set_group(self, user_id : int, group_name : str, group_id : int):
         if not self.is_user_exist(user_id):
