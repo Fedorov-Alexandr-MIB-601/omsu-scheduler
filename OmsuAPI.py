@@ -17,6 +17,24 @@ class OmsuGroupCache:
                 return group['id']
         return None
 
+    def get_similiar_groups(self, segment : str) -> list[str]:
+        result = []
+        for group in self.groups:
+            if segment in group['name']:
+                result.append(group['name'])
+        return result
+
+    def get_similiar_groups2(self, segment0 : str, segment1 : str) -> list[str]:
+        similiar0 = self.get_similiar_groups(segment0)
+        similiar1 = self.get_similiar_groups(segment1)
+
+        result = []
+        for group0 in similiar0:
+            for group1 in similiar1:
+                if segment0 in group1 and segment1 in group0:
+                    result.append(group0)
+        return result
+
         
 
 def fetch_groups() -> list[dict[str, Any]] | None:

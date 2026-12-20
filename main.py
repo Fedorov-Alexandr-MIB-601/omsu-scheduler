@@ -108,7 +108,40 @@ async def receive_group(message: Message, state: FSMContext):
 
     if not omsu_group_cache.is_group_exist(group_code):
         await state.clear()
-        await message.answer(f"Такой группы нет")
+        answer = "Такой группы нет."
+
+
+        if len(group_code.split('-')) >= 2:
+            segment0 = group_code.split('-')[0]
+            segment1 = group_code.split('-')[1]
+            similiar = omsu_group_cache.get_similiar_groups2(segment0, segment1)
+
+            if len(similiar) > 0:
+                answer += "Группы с похожим названием:\n"
+
+            i = 0
+            for group in similiar:
+                if i == 25:
+                    answer += f"(Совпадений слишком много, выведены первые 25)"
+                    break
+                answer += f"{group}\n"
+                i += 1
+
+
+        elif len(group_code.split('-')) >= 1:
+            segment0 = group_code.split('-')[0]
+            similiar = omsu_group_cache.get_similiar_groups(segment0)
+            if len(similiar) > 0:
+                answer += "Группы с похожим названием:\n"
+
+            i = 0
+            for group in similiar:
+                if i == 25:
+                    answer += f"(Совпадений слишком много, выведены первые 25)"
+                    break
+                answer += f"{group}\n"
+                i += 1
+        await message.answer(answer)
         return
     
 
@@ -618,12 +651,43 @@ async def generate_and_process_ai_response(tg_message : Message, messages : list
 
 
                 if not omsu_group_cache.is_group_exist(group_name):
-                    answer_text = "Такой группы нет"
+                    answer_text = f"ГРУППЫ С НАЗВАНИЕМ {group_name} НЕ СУЩЕСТВУЕТ. НЕ ПЫТАЙТЕСЬ АКТИВИРОВАТЬ ЕЁ СНОВА"
+                    if len(group_name.split('-')) >= 2:
+                        segment0 = group_name.split('-')[0]
+                        segment1 = group_name.split('-')[1]
+                        similiar = omsu_group_cache.get_similiar_groups2(segment0, segment1)
+                
+                        if len(similiar) > 0:
+                            answer_text += " Группы с похожим названием (Попробуйте использовать их):\n"
+                        
+                        i = 0
+                        for group in similiar:
+                            if i == 25:
+                                answer_text += f"(Совпадений слишком много, выведены первые 25)"
+                                break
+                            answer_text += f"{group}\n"
+                            i += 1
+
+                    elif len(group_name.split('-')) >= 1:
+                        segment0 = group_name.split('-')[0]
+                        similiar = omsu_group_cache.get_similiar_groups(segment0)
+                        if len(similiar) > 0:
+                            answer_text += " Группы с похожим названием:  (Попробуйте использовать их)\n"
+                        
+                        i = 0
+                        for group in similiar:
+                            if i == 25:
+                                answer_text += f"(Совпадений слишком много, выведены первые 25)"
+                                break
+                            answer_text += f"{group}\n"
+                            i += 1
+                        
                     message_history.append(get_system_message(answer_text))
                     error_occured_during_call = True
                     continue
 
                 db.set_group(tg_message.chat.id, group_name, omsu_group_cache.get_group_id(group_name))
+                message_history.append(get_system_message(f"ГРУППА {group_name} УСПЕШНО АКТИВИРОВАНА"))
                 answer_text = f"Запомнил: {group_name}"
             elif call['function']['name'] == "reset_group":
                 db.reset_group(tg_message.chat.id)
@@ -649,11 +713,10 @@ async def generate_and_process_ai_response(tg_message : Message, messages : list
 
         
         if error_occured_during_call:
-            pass
-            message_history.append(get_system_message("ПРОИЗОШЛА ОШИБКА ПРИ ВЫЗОВЕ ФУНКИИ. Попробуй объяснить пользователю, что пошло не так. Лучше не вызывай ошибочную функцию снова"))
-            await generate_and_process_ai_response(tg_message, message_history, recursion_depth + 1, can_call_tools=False)
+            message_history.append(get_system_message("ПРОИЗОШЛА ОШИБКА ПРИ ВЫЗОВЕ ФУНКИИ."))
+            await generate_and_process_ai_response(tg_message, message_history, recursion_depth + 1, can_call_tools=True)
         elif model_wants_to_continue_conversation:
-            await generate_and_process_ai_response(tg_message, message_history, recursion_depth + 1)
+            await generate_and_process_ai_response(tg_message, message_history, recursion_depth + 1, can_call_tools=False)
         elif (db.get_auto_comment(tg_message.chat.id) == True):
             answer_text = "Прокомментируй ситуацию. Не повторяй то, что уже вернул system, это уже видит пользователь"
             message_history.append(get_system_message(answer_text))
