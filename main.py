@@ -362,25 +362,15 @@ tools = [
     {
         "type": "function",
         "function": {
-            "name": "get_schedule_for_today",
-            "description": "Получить расписание на сегодня",
-            "parameters": {}
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_schedule_for_tomorrow",
-            "description": "Получить расписание на завтра",
-            "parameters": {}
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_schedule_for_week",
-            "description": "Получить расписание на неделю",
-            "parameters": {}
+            "name": "get_schedule_for_current_week_offset",
+            "description": "Получить расписание на неделю с указанным смещением (например, -1 для прошлой недели, 1 для следующей)",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                "offset": {"type": "integer", "description": "Смещение в днях относительно сегодняшнего дня (например, -1 для вчера, 1 для завтра)"}
+                },
+                "required": ["offset"]
+            }
         }
     },
     {
@@ -488,7 +478,7 @@ async def generate_and_process_ai_response(tg_message : Message, messages : list
             args = json.loads(args_text) if args_text else {}
 
             answer_text = ""
-
+            keyboard = None
             if call['function']['name'] == "ask_for_comment":
                 model_wants_to_continue_conversation = True
                 
@@ -515,16 +505,24 @@ async def generate_and_process_ai_response(tg_message : Message, messages : list
                 date_text = TimeUtils.get_tomorrow_text()
                 answer_text = get_lessons_for_day(date_text, db.get_group(tg_message.chat.id))
 
-            elif call['function']['name'] == "get_schedule_for_week":
+            elif call['function']['name'] == "get_schedule_for_current_week_offset":
                 if not (db.has_group(tg_message.chat.id)):
                     answer_text = "Группа не указана! /set_group"
                     message_history.append(get_system_message(answer_text))
                     error_occured_during_call = True
                     continue
 
-                date_text = TimeUtils.get_now_text()
+                offset = args.get('offset', 0)
+                date = TimeUtils.get_now_dt()
+                week = date + timedelta(days=7 * offset)
+                date_text = TimeUtils.get_text_from_dt(week)
                 answer_text = get_lessons_for_week(date_text, db.get_group(tg_message.chat.id))
-
+                keyboard = InlineKeyboardMarkup(
+                    inline_keyboard=[
+                        [InlineKeyboardButton(text="Пред. неделя", callback_data=f"prev_week:{date_text}"),
+                        InlineKeyboardButton(text="След. неделя", callback_data=f"next_week:{date_text}")] 
+                    ]
+                )
             elif call['function']['name'] == "get_schedule_for_today_offset":
                 if not (db.has_group(tg_message.chat.id)):
                     answer_text = "Группа не указана! /set_group"
@@ -537,7 +535,13 @@ async def generate_and_process_ai_response(tg_message : Message, messages : list
                 target_date = now + timedelta(days=offset)
                 date_text = TimeUtils.get_text_from_dt(target_date)
                 answer_text = get_lessons_for_day(date_text, db.get_group(tg_message.chat.id))
-                
+                keyboard = InlineKeyboardMarkup(
+                    inline_keyboard=[
+                        [InlineKeyboardButton(text="Пред. день", callback_data=f"prev_day:{date_text}"),
+                        InlineKeyboardButton(text="След. день", callback_data=f"next_day:{date_text}")]
+                    ]
+                )
+
             elif call['function']['name'] == "get_schedule_for_specific_day":
                 if not (db.has_group(tg_message.chat.id)):
                     answer_text = "Группа не указана! /set_group"
@@ -557,7 +561,12 @@ async def generate_and_process_ai_response(tg_message : Message, messages : list
 
                 date_text = TimeUtils.get_text_from_parts(day, month, year)
                 answer_text = get_lessons_for_day(date_text, db.get_group(tg_message.chat.id))
-
+                keyboard = InlineKeyboardMarkup(
+                    inline_keyboard=[
+                        [InlineKeyboardButton(text="Пред. день", callback_data=f"prev_day:{date_text}"),
+                        InlineKeyboardButton(text="След. день", callback_data=f"next_day:{date_text}")]
+                    ]
+                )
             elif call['function']['name'] == "try_set_group":
                 group_name = args.get('group_name')
                 if not group_name:
@@ -591,8 +600,10 @@ async def generate_and_process_ai_response(tg_message : Message, messages : list
                error_occured_during_call = True
 
             if answer_text != "":
-                
-                await tg_message.answer(answer_text, parse_mode=ParseMode.HTML)
+                if keyboard != None:
+                    await tg_message.answer(answer_text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+                else:
+                    await tg_message.answer(answer_text, parse_mode=ParseMode.HTML)
                 message_history.append(get_system_message(answer_text))
 
         
