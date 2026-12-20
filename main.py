@@ -54,7 +54,7 @@ async def set_group_command(message: Message, state : FSMContext):
     await message.answer("Введите код группы в формате ''МИБ-601-О-02'' (без кавычек)")
 
 @router.message(OmsuGroupForm.waiting_for_group, F.text)
-async def receive_color(message: Message, state: FSMContext):
+async def receive_group(message: Message, state: FSMContext):
     group_code = message.text.strip()
 
     if not group_code:
@@ -87,15 +87,31 @@ def get_lessons_for_day(date: str, group_id) -> str:
     day_was_found = False
     for day in schedule['data']:
         if day['day'] == date:
-            lessons_count = len(day['lessons'])
+            lessons_map = {}
+            lessons_count = 0
+            for lesson in day['lessons']:
+                if lesson['time'] not in lessons_map:
+                    lessons_map[lesson['time']] = True
+                    lessons_count += 1
+
             if lessons_count == 0:
                 answer_text = f"На <b>{date}</b> пар нет! 🎉🎉🎉"
                 break
             for lesson_number in range(1, lessons_count + 1):
-                found = False
+                time_counter = 0
                 for lesson in day['lessons']:
                     if lesson['time'] == lesson_number:
-                        found = True
+                        time_counter += 1
+
+                for lesson in day['lessons']:
+                    if lesson['time'] != lesson_number:
+                        continue
+
+                    if time_counter == 0:
+                        answer_text += f"<b>{lesson['time']} пара</b> - Пары нет 🎉\n\n"
+                        break
+
+                    if time_counter == 1:
                         answer_text += f"<b>{lesson['time']} пара</b>\n"
                         answer_text += f"📚 {lesson['lesson']}\n"
                         answer_text += f"👥 {lesson['teacher']}\n"
@@ -107,12 +123,26 @@ def get_lessons_for_day(date: str, group_id) -> str:
                         answer_text += f"📍 Аудитория {lesson['auditCorps']}\n\n"
                         break
 
-                if not found:
-                    answer_text += f"<b>{lesson['time']} пара</b> - Пары нет 🎉\n\n"
+                    answer_text += f"<b>{lesson['time']} пара</b>\n"
+                    answer_text += f"📚 {lesson['lesson']}\n"
+                    answer_text += f"👥 Преподаватели / 📍 Аудитории:\n"
+                    for lesson2 in day['lessons']:
+                        if lesson2['time'] != lesson_number:
+                            continue
+                        answer_text += f"• {lesson2['teacher']} ({lesson2['auditCorps']} )"
+                        if 'subgroupName' in lesson2:
+                            answer_text += f"<i>{lesson2['subgroupName']}</i>\n"
+                        else:
+                            answer_text += f"<i>{lesson2['group']}</i>\n"
+                    answer_text += f"\n"
+                    break
+                
+
+                
             day_was_found = True
             break
     if not day_was_found:
-        answer_text = f"На <b>{date}</b> пар нет! 🎉🎉🎉"
+        answer_text = f"На <b>{date}</b> пар нет! 🎉🎉🎉\n"
 
     return answer_text
 
@@ -149,7 +179,7 @@ async def tomorrow_command(message: Message):
 
 
 @dp.message(Command("week"))
-async def tomorrow_command(message: Message):
+async def week_command(message: Message):
     if not (db.has_group(message.chat.id)):
         await message.answer("Группа не указана! /set_group")
         return
@@ -157,7 +187,7 @@ async def tomorrow_command(message: Message):
     tz = ZoneInfo("Asia/Omsk")
     now = datetime.now(tz)
 
-    answer_text = "расписание на неделю\n\n"
+    answer_text = "Расписание на неделю\n\n"
 
     for d in range(7):
         tomorrow = now + timedelta(days=d)

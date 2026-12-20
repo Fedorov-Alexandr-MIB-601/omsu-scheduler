@@ -65,3 +65,9 @@ def fetch_schedule_for_group(group_id: int) -> dict[str, Any] | None:
 #{'id': 18742, 'name': 'МИБ-601-О-02', 'real_group_id': 15664}
 if __name__ == "__main__":
     group_cache = OmsuGroupCache(fetch_groups())
+    schedule = fetch_schedule_for_group(18742)
+    for day in schedule['data']:
+        if day['day'] == "23.12.2026":
+            for lesson in day['lessons']:
+                print(lesson)
+    
