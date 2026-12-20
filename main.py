@@ -376,6 +376,22 @@ tools = [
     {
         "type": "function",
         "function": {
+            "name": "get_schedule_for_specific_week",
+            "description": "Получить расписание на конкретную неделю (Указать можно любой день, но выведется начиная с предыдущего понедельника)",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                "day": {"type": "integer", "description": "День от 1 до 31"},
+                "month": {"type": "integer", "description": "Месяц от 1 до 12"},
+                "year": {"type": "integer", "description": "Год, например, 2026"}
+                },
+                "required": ["day", "month", "year"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "get_schedule_for_today_offset",
             "description": "Получить расписание на день с указанным смещением (например, -1 для вчера, 1 для завтра)",
             "parameters": {
@@ -516,6 +532,31 @@ async def generate_and_process_ai_response(tg_message : Message, messages : list
                 date = TimeUtils.get_now_dt()
                 week = date + timedelta(days=7 * offset)
                 date_text = TimeUtils.get_text_from_dt(week)
+                answer_text = get_lessons_for_week(date_text, db.get_group(tg_message.chat.id))
+                keyboard = InlineKeyboardMarkup(
+                    inline_keyboard=[
+                        [InlineKeyboardButton(text="Пред. неделя", callback_data=f"prev_week:{date_text}"),
+                        InlineKeyboardButton(text="След. неделя", callback_data=f"next_week:{date_text}")] 
+                    ]
+                )
+            elif call['function']['name'] == "get_schedule_for_specific_week":
+                if not (db.has_group(tg_message.chat.id)):
+                    answer_text = "Группа не указана! /set_group"
+                    message_history.append(get_system_message(answer_text))
+                    error_occured_during_call = True
+                    continue
+
+                day = args.get('day')
+                month = args.get('month')
+                year = args.get('year')
+
+                if not all([day, month, year]):
+                    answer_text = "Указаны не все данные (день, месяц, год)"
+                    message_history.append(get_system_message(answer_text))
+                    error_occured_during_call = True
+                    continue
+
+                date_text = TimeUtils.get_text_from_parts(day, month, year)
                 answer_text = get_lessons_for_week(date_text, db.get_group(tg_message.chat.id))
                 keyboard = InlineKeyboardMarkup(
                     inline_keyboard=[
