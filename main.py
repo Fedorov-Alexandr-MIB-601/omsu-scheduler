@@ -79,12 +79,17 @@ async def reject_input(message: Message, state: FSMContext):
     await state.clear()
     await message.answer("Такой группы нет")
 
-
+days = ("Понедельник", "Вторник", "Среда", "Четверг",
+        "Пятница", "Суббота", "Воскресенье")
 
 def get_lessons_for_day(date: str, group_id) -> str:
     """DD.MM.YYYY"""
-    answer_text = f"🗓️ Расписание на <b>{date}</b>:\n\n"
+    dt = datetime.strptime(date, "%d.%m.%Y")
+    
+    answer_text = f"🗓️ Расписание на <b>{date}</b> ({days[dt.weekday()]}):\n\n"
     schedule = OmsuAPI.fetch_schedule_for_group(group_id)
+    if (schedule is None):
+        return f"Что-то пошло не так. Попробуйте позже.\n"
 
     if (schedule['success'] is False):
         return f"Что-то пошло не так. Попробуйте позже.\n"
@@ -102,7 +107,7 @@ def get_lessons_for_day(date: str, group_id) -> str:
             max_lesson_number = max(lessons_map.keys()) if lessons_map else 0
 
             if lessons_count == 0:
-                answer_text = f"На <b>{date}</b> пар нет! 🎉🎉🎉"
+                answer_text = f"На <b>{date}</b> ({days[dt.weekday()]}) пар нет! 🎉🎉🎉"
                 break
             for lesson_number in range(1, max_lesson_number + 1):
                 time_counter = 0
@@ -140,9 +145,9 @@ def get_lessons_for_day(date: str, group_id) -> str:
                             continue
                         answer_text += f"• {lesson2['teacher']} ({lesson2['auditCorps']} )"
                         if 'subgroupName' in lesson2:
-                            answer_text += f"<i>{lesson2['subgroupName']}</i>\n"
+                            answer_text += f" <i>{lesson2['subgroupName']}</i>\n"
                         else:
-                            answer_text += f"<i>{lesson2['group']}</i>\n"
+                            answer_text += f" <i>{lesson2['group']}</i>\n"
                     answer_text += f"\n"
                     break
                 
@@ -151,7 +156,7 @@ def get_lessons_for_day(date: str, group_id) -> str:
             day_was_found = True
             break
     if not day_was_found:
-        answer_text = f"На <b>{date}</b> пар нет! 🎉🎉🎉\n"
+        answer_text = f"На <b>{date}</b> ({days[dt.weekday()]}) пар нет! 🎉🎉🎉\n"
 
     return answer_text
 
@@ -206,17 +211,24 @@ async def week_command(message: Message):
 
     tz = ZoneInfo("Asia/Omsk")
     now = datetime.now(tz)
+    montag = now - timedelta(days=now.weekday())
 
     answer_text = "Расписание на неделю\n\n"
 
     for d in range(7):
-        tomorrow = now + timedelta(days=d)
+        tomorrow = montag + timedelta(days=d)
         date_text = tomorrow.strftime("%d.%m.%Y")
 
         answer_text += get_lessons_for_day(date_text, db.get_group(message.chat.id))
         answer_text += "\n"
 
-    await message.answer(answer_text, parse_mode=ParseMode.HTML)
+    keyboard = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="Пред. неделя", callback_data=f"prev_week:{montag.strftime('%d.%m.%Y')}"),
+            InlineKeyboardButton(text="След. неделя", callback_data=f"next_week:{montag.strftime('%d.%m.%Y')}")] 
+        ]
+    )
+    await message.answer(answer_text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
 
 
 
@@ -241,7 +253,6 @@ async def button_next_day_pressed(callback: CallbackQuery):
 @dp.callback_query(F.data.startswith("prev_day:"))
 async def button_prev_day_pressed(callback: CallbackQuery):
     user_id = callback.message.chat.id
-    await callback.answer()
     day_text = callback.data.split(":")[1]
     dt = datetime.strptime(day_text, "%d.%m.%Y")
     prev_day = dt - timedelta(days=1)
@@ -256,6 +267,58 @@ async def button_prev_day_pressed(callback: CallbackQuery):
     await callback.answer()
     await callback.message.edit_text(answer_text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
 
+
+
+
+@dp.callback_query(F.data.startswith("next_week:"))
+async def button_next_week_pressed(callback: CallbackQuery):
+    user_id = callback.message.chat.id
+    day_text = callback.data.split(":")[1]
+    dt = datetime.strptime(day_text, "%d.%m.%Y")
+    next_week = dt + timedelta(days=7)
+    day = next_week.strftime("%d.%m.%Y")
+    answer_text = "Расписание на неделю\n\n"
+    
+    for d in range(7):
+        tomorrow = next_week + timedelta(days=d)
+        date_text = tomorrow.strftime("%d.%m.%Y")
+
+        answer_text += get_lessons_for_day(date_text, db.get_group(user_id))
+        answer_text += "\n"
+    
+    keyboard = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="Пред. неделя", callback_data=f"prev_week:{day}"),
+             InlineKeyboardButton(text="След. неделя", callback_data=f"next_week:{day}")]
+        ]
+    )
+    await callback.answer()
+    await callback.message.edit_text(answer_text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+
+
+@dp.callback_query(F.data.startswith("prev_week:"))
+async def button_prev_week_pressed(callback: CallbackQuery):
+    user_id = callback.message.chat.id
+    day_text = callback.data.split(":")[1]
+    dt = datetime.strptime(day_text, "%d.%m.%Y")
+    prev_week = dt - timedelta(days=7)
+    day = prev_week.strftime("%d.%m.%Y")
+    answer_text = "Расписание на неделю\n\n"
+    
+    for d in range(7):
+        tomorrow = prev_week + timedelta(days=d)
+        date_text = tomorrow.strftime("%d.%m.%Y")
+
+        answer_text += get_lessons_for_day(date_text, db.get_group(user_id))
+        answer_text += "\n"
+    keyboard = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="Пред. неделя", callback_data=f"prev_week:{day}"),
+             InlineKeyboardButton(text="След. неделя", callback_data=f"next_week:{day}")]
+        ]
+    )
+    await callback.answer()
+    await callback.message.edit_text(answer_text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
 
 async def main():
     await dp.start_polling(bot)
