@@ -9,7 +9,7 @@ load_dotenv()
 
 
 from aiogram import Bot, Dispatcher, Router, F
-from aiogram.filters import Command, CommandStart
+from aiogram.filters import Command, CommandStart, CommandObject
 from aiogram.types import (
     Message,
     CallbackQuery,
@@ -25,12 +25,20 @@ import OmsuAPI
 from OmsuAPI import OmsuGroupCache
 from Database import *
 
-TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN",
-                               default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+import PolzaRequests
+from PolzaRequests import GenerativeModel, Models, get_primitive_message_history
+
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 if TELEGRAM_BOT_TOKEN is None:
     raise ValueError("TELEGRAM_BOT_TOKEN is not set in the environment variables.")
 
-bot = Bot(token=TELEGRAM_BOT_TOKEN)
+POLZA_AI_API_KEY = os.getenv("POLZA_AI_API_KEY")
+if POLZA_AI_API_KEY is None:
+    raise ValueError("POLZA_AI_API_KEY is not set in the environment variables.")
+
+llm = GenerativeModel(api_key=POLZA_AI_API_KEY, model_id=Models.GPT_6_1_Terra.value)
+
+bot = Bot(token=TELEGRAM_BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
 router = Router()
 dp.include_router(router)
@@ -319,6 +327,48 @@ async def button_prev_week_pressed(callback: CallbackQuery):
     )
     await callback.answer()
     await callback.message.edit_text(answer_text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+
+tools = [{
+    "type": "function",
+    "function": {
+        "name": "get_schedule_for_today",
+        "description": "Получить расписание на сегодня",
+        "parameters": {}
+    }
+}]
+
+@dp.message(Command("ai"))
+async def ai_command(message: Message, command: CommandObject):
+    user_input = command.args
+
+    if not user_input:
+        await message.answer("Укажите запрос, например: /ai Какой сегодня день?")
+        return
+
+    answer = await message.answer("Обрабатываю запрос... Это может занять некоторое время.")
+    response = llm.generate_text_or_tool_call(get_primitive_message_history(user_input), tools=tools)
+    if response is None:
+        await answer.edit_text("Что-то пошло не так. Попробуйте позже.")
+        return
+
+    if response[0] == "text":
+        await answer.edit_text(response[1])
+    elif response[0] == "tool_calls":
+        for call in response[1]:
+            if call['function']['name'] == "get_schedule_for_today":
+                if not (db.has_group(message.chat.id)):
+                    await answer.edit_text("Группа не указана! /set_group")
+                    return
+
+                tz = ZoneInfo("Asia/Omsk")
+                now = datetime.now(tz)
+                date_text = now.strftime("%d.%m.%Y")
+
+                answer_text = get_lessons_for_day(date_text, db.get_group(message.chat.id))
+                await answer.edit_text(answer_text, parse_mode=ParseMode.HTML)
+            else:
+                await answer.edit_text(f"Вызвана неизвестная функция: {call['function']['name']}")
+        
 
 async def main():
     await dp.start_polling(bot)
