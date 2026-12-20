@@ -53,7 +53,7 @@ class DataBase:
     def set_group(self, user_id : int, group_name : str, group_id : int):
         if not self.is_user_exist(user_id):
             return False
-        
+
         self.con.execute(
             "UPDATE users SET group_name = ? WHERE user_id = ?",
             (group_name, user_id)
@@ -64,6 +64,9 @@ class DataBase:
         )
         self.con.commit()
         return True
+
+    def reset_group(self, user_id):
+        self.set_group(user_id, "[NO_GROUP]", -1)
 
 if __name__ == "__main__":
     db = DataBase("app.db")

@@ -59,12 +59,25 @@ class OmsuGroupForm(StatesGroup):
 async def start(message: Message):
     if not db.is_user_exist(message.chat.id):
         db.add_user(message.chat.id)
-    await message.answer("Привет! Используй /set_group для указания группы")
+    await message.answer("Привет! Используй /set_group для указания группы или /ai [ТЕКСТ] пусть, тебе всё иишник объяснит")
+
+@dp.message(Command("help"))
+async def start(message: Message):
+    await message.answer("""/set_group - Указать группу
+/today - Расписание на сегодня
+/tomorrow - Расписание на завтра
+/week - Расписание на текущую неделю
+/ai [ТЕКСТ] - Запрос к ИИ""")
 
 @dp.message(Command("set_group"))
 async def set_group_command(message: Message, state : FSMContext):
     await state.set_state(OmsuGroupForm.waiting_for_group)
     await message.answer("Введите код группы в формате ''МИБ-601-О-02'' (без кавычек)")
+
+@dp.message(Command("reset_group"))
+async def set_group_command(message: Message):
+    db.reset_group(message.chat.id)
+    await message.answer("Группа сброшена")
 
 @router.message(OmsuGroupForm.waiting_for_group, F.text)
 async def receive_group(message: Message, state: FSMContext):
@@ -554,7 +567,12 @@ async def ai_command(message: Message, command: CommandObject):
     messages.append(get_system_message("Текущая дата в формате dd.mm.yyyy: " + TimeUtils.get_now_text() + " (" + TimeUtils.days[TimeUtils.get_now_dt().weekday()] + ")"))
     await generate_and_process_ai_response(message, messages)
     
-    
+
+
+@dp.message(F.text & ~F.text.startswith("/"))
+async def handle_plain_text(message: Message):
+    await message.answer("Это обычное сообщение, не команда.")
+
 
 async def main():
     await dp.start_polling(bot)
